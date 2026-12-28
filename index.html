@@ -1,0 +1,245 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Album planner</title>
+<meta name="claude:search" content="A photo album layout planner for 28 square 23 cm pages. Add photos, place them as one 15×20 cm print or two 10×15 cm prints per page, rotate and reorder them. Also a photo book mockup tool.">
+<style>
+:root{--bg:#dfe3e2;--panel:#f7f8f7;--ink:#1d2a2c;--line:#9aa7a6;--page:#fff;--accent:#2f5d8a;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#171d1e;--panel:#222a2b;--ink:#e6ecea;--line:#5c6b6a;--page:#f4f4f1;--accent:#8ab8e0;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#171d1e;--panel:#222a2b;--ink:#e6ecea;--line:#5c6b6a;--page:#f4f4f1;--accent:#8ab8e0;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.4 system-ui,sans-serif}
+header,#tray{background:var(--panel);padding:10px 16px}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+h1{font-size:16px;margin:0 auto 0 0}
+button,select,label.b{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:5px 10px;cursor:pointer}
+#tray{position:sticky;bottom:env(safe-area-inset-bottom,0);border-top:1px solid var(--line)}
+#thumbs{display:flex;gap:6px;overflow-x:auto;min-height:74px}
+#thumbs img{height:70px;border:2px solid transparent;cursor:grab}
+.sel{outline:3px solid var(--accent)!important}
+#pages{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:20px;padding:16px}
+.bar{display:flex;gap:4px;align-items:center;margin-bottom:6px}
+.bar span{margin-right:auto}
+.page{position:relative;aspect-ratio:1;background:var(--page);box-shadow:0 1px 4px #0004}
+.slot{position:absolute;overflow:hidden;outline:1px dashed #8a9594;color:#66706f;display:flex;align-items:center;justify-content:center;cursor:pointer;text-align:center}
+.slot img{position:absolute;left:50%;top:50%;object-fit:contain}
+.slot small{position:absolute;left:0;right:0;bottom:0;background:#000a;color:#fff;font-size:11px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.tools{position:absolute;top:2px;right:2px;z-index:2;display:flex;gap:3px}
+.tools button{background:#fff;color:#111}
+</style>
+<header>
+<h1>Album planner</h1>
+<label class="b">Add photos<input id="file" type="file" accept="image/*" multiple hidden></label>
+<button id="auto">Fill empty pages</button>
+<button id="names">Show file names</button>
+<button id="pdf">Export PDF</button>
+<button id="ghsave">Save to GitHub</button>
+<button id="ghload">Load from GitHub</button>
+<button id="ghset">GitHub settings</button>
+</header>
+<main id="pages"></main>
+<div id="tray"><div id="hint"></div><div id="thumbs"></div></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script>
+// slots in cm: [x, y, width, height] on a 23×23 page
+const L={
+ tall:['One 15×20, upright',[[4,1.5,15,20]]],
+ wide:['One 15×20, sideways',[[1.5,4,20,15]]],
+ side:['Two 10×15, side by side',[[1,4,10,15],[12,4,10,15]]],
+ stack:['Two 10×15, stacked',[[4,1,15,10],[4,12,15,10]]]};
+const $=s=>document.querySelector(s);
+const el=(t,p={})=>Object.assign(document.createElement(t),p);
+let photos={},pages=Array.from({length:28},()=>({l:'tall',s:[null,null]})),sel=null,names=false,db;
+
+const req=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const store=(n,m='readonly')=>db.transaction(n,m).objectStore(n);
+function save(){if(db)try{store('s','readwrite').put(pages,'pages')}catch(e){warn()}}
+function warn(){$('#hint').textContent='This browser is not saving your work. Keep this tab open.'}
+async function load(){
+ try{
+  const o=indexedDB.open('album',1);
+  o.onupgradeneeded=()=>{o.result.createObjectStore('p',{keyPath:'id'});o.result.createObjectStore('s')};
+  db=await req(o);
+  for(const p of await req(store('p').getAll()))photos[p.id]={...p,url:URL.createObjectURL(p.blob)};
+  pages=await req(store('s').get('pages'))||pages;
+  render();
+ }catch(e){render();warn()}
+}
+async function add(files){
+ for(const f of files){
+  const url=URL.createObjectURL(f),i=new Image();i.src=url;
+  try{await i.decode()}catch(e){alertLine(f.name+' could not be opened. Save it as JPG and add it again.');continue}
+  const p={id:Date.now()+'-'+Math.random(),name:f.name,blob:f,w:i.naturalWidth,h:i.naturalHeight,r:0};
+  photos[p.id]={...p,url};
+  if(db)try{await req(store('p','readwrite').put(p))}catch(e){warn()}
+  render();
+ }
+}
+let note='';
+function alertLine(t){note=t;render()}
+function persist(p){if(db){const {url,...d}=p;try{store('p','readwrite').put(d)}catch(e){warn()}}}
+const find=id=>{for(let i=0;i<28;i++){const j=pages[i].s.indexOf(id);if(j>=0&&j<L[pages[i].l][1].length)return[i,j]}};
+const unused=()=>Object.keys(photos).filter(id=>!find(id));
+
+// move photo to page i, slot j; whatever was there swaps back
+function place(id,i,j){
+ const from=find(id),old=pages[i].s[j];
+ pages.forEach(p=>p.s=p.s.map(x=>x===id?null:x));
+ if(from)pages[from[0]].s[from[1]]=old;
+ pages[i].s[j]=id;sel=null;save();render();
+}
+function rotate(id){const p=photos[id];p.r=(p.r+90)%360;persist(p);render()}
+
+function auto(){
+ const free=unused(),small=id=>{const p=photos[id],a=Math.max(p.w,p.h)/Math.min(p.w,p.h);return a>1.42};
+ const up=id=>{const p=photos[id];return(p.h>=p.w)!==(p.r%180!==0)};
+ for(const pg of pages){
+  if(!free.length)break;
+  if(pg.s.slice(0,L[pg.l][1].length).some(x=>photos[x]))continue;
+  const a=free.shift();
+  if(small(a)){
+   pg.l=up(a)?'side':'stack';
+   const k=free.findIndex(b=>small(b)&&up(b)===up(a));
+   pg.s=[a,k<0?null:free.splice(k,1)[0]];
+  }else{pg.l=up(a)?'tall':'wide';pg.s=[a,null]}
+ }
+ save();render();
+}
+
+function slotView(i,j,[x,y,w,h]){
+ const d=el('div',{className:'slot'}),id=pages[i].s[j],p=photos[id];
+ const pc=v=>v/23*100+'%';
+ Object.assign(d.style,{left:pc(x),top:pc(y),width:pc(w),height:pc(h)});
+ d.onclick=()=>{if(sel&&sel!==id)place(sel,i,j);else{sel=sel?null:id||null;render()}};
+ d.ondragover=e=>e.preventDefault();
+ d.ondrop=e=>{const t=e.dataTransfer.getData('text');if(photos[t]){e.preventDefault();e.stopPropagation();place(t,i,j)}};
+ if(!p){d.textContent=w+'×'+h;return d}
+ const img=el('img',{src:p.url,alt:p.name,draggable:true}),turn=p.r%180!==0;
+ img.ondragstart=e=>e.dataTransfer.setData('text',id);
+ img.style.width=(turn?h/w:1)*100+'%';img.style.height=(turn?w/h:1)*100+'%';
+ img.style.transform=`translate(-50%,-50%) rotate(${p.r}deg)`;
+ d.append(img);
+ const pw=turn?p.h:p.w,ph=turn?p.w:p.h,off=Math.abs(pw/ph/(w/h)-1)>.03;
+ if(names||off)d.append(el('small',{textContent:(off?'Check crop or rotation. ':'')+(names?p.name:'')}));
+ if(sel===id){
+  d.classList.add('sel');
+  const t=el('div',{className:'tools'});
+  const b=(n,f)=>t.append(el('button',{textContent:n,onclick:e=>{e.stopPropagation();f()}}));
+  b('Rotate',()=>rotate(id));
+  b('Remove',()=>{pages[i].s[j]=null;sel=null;save();render()});
+  d.append(t);
+ }
+ return d;
+}
+
+function render(){
+ const main=$('#pages');main.textContent='';
+ pages.forEach((pg,i)=>{
+  const s=el('section'),bar=el('div',{className:'bar'}),page=el('div',{className:'page'});
+  const pick=el('select',{ariaLabel:'Layout'});
+  for(const k in L)pick.add(new Option(L[k][0],k,false,k===pg.l));
+  pick.onchange=()=>{pg.l=pick.value;if(L[pg.l][1].length<2)pg.s[1]=null;save();render()};
+  const move=(n,d,label)=>{const b=el('button',{textContent:n,title:label,ariaLabel:label,disabled:!pages[i+d]});
+   b.onclick=()=>{[pages[i],pages[i+d]]=[pages[i+d],pages[i]];save();render()};return b};
+  bar.append(el('span',{textContent:'Page '+(i+1)}),pick,move('↑',-1,'Move page earlier'),move('↓',1,'Move page later'));
+  L[pg.l][1].forEach((r,j)=>page.append(slotView(i,j,r)));
+  s.append(bar,page);main.append(s);
+ });
+ const th=$('#thumbs');th.textContent='';
+ const free=unused();
+ for(const id of free){
+  const p=photos[id],im=el('img',{src:p.url,title:p.name,alt:p.name,draggable:true,className:sel===id?'sel':''});
+  im.ondragstart=e=>e.dataTransfer.setData('text',id);
+  im.onclick=()=>{sel=sel===id?null:id;render()};
+  th.append(im);
+ }
+ $('#hint').textContent=note||(sel?'Now tap a frame to put the photo there.':free.length?free.length+' photos not placed. Tap one, then tap a frame.':Object.keys(photos).length?'All photos are placed.':'Add photos to start.');
+}
+$('#file').onchange=e=>{note='';add([...e.target.files]);e.target.value=''};
+$('#auto').onclick=auto;
+$('#names').onclick=e=>{names=!names;e.target.textContent=names?'Hide file names':'Show file names';render()};
+document.ondragover=e=>e.preventDefault();
+document.ondrop=e=>{e.preventDefault();add([...e.dataTransfer.files])};
+function download(blob,name){const a=el('a',{href:URL.createObjectURL(blob),download:name});a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}
+async function busy(text,job){alertLine(text);try{await job();alertLine('Done.')}catch(e){alertLine('That did not work. Check your internet connection and try again.')}}
+
+$('#pdf').onclick=()=>busy('Making the PDF…',async()=>{
+ const doc=new jspdf.jsPDF({unit:'cm',format:[23,23]}),K=80; // pixels per cm
+ for(let i=0;i<28;i++){
+  if(i)doc.addPage([23,23]);
+  const rects=L[pages[i].l][1];
+  for(let j=0;j<rects.length;j++){
+   const [x,y,w,h]=rects[j],p=photos[pages[i].s[j]];
+   doc.setDrawColor(150).rect(x,y,w,h);
+   if(!p)continue;
+   const img=new Image();img.src=p.url;await img.decode();
+   const c=el('canvas',{width:w*K,height:h*K}),g=c.getContext('2d'),turn=p.r%180!==0;
+   const k=Math.min(c.width/(turn?p.h:p.w),c.height/(turn?p.w:p.h));
+   g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);
+   g.translate(c.width/2,c.height/2);g.rotate(p.r*Math.PI/180);
+   g.drawImage(img,-p.w*k/2,-p.h*k/2,p.w*k,p.h*k);
+   doc.addImage(c.toDataURL('image/jpeg',.88),'JPEG',x,y,w,h);
+   if(names){doc.setFontSize(7).text(p.name,x,y+h+.35)}
+  }
+  doc.setFontSize(8).text(String(i+1),11.5,22.7,{align:'center'});
+ }
+ doc.save('album.pdf');
+});
+
+function settings(){
+ let c={};try{c=JSON.parse(localStorage.getItem('gh'))||{}}catch(e){}
+ const ask=(q,v)=>prompt(q,v||'')?.trim();
+ const repo=ask('Private repository for your photos (username/repo)',c.repo);if(!repo)return;
+ const token=ask('Fine-grained token with Contents: read and write on that repo',c.token);if(!token)return;
+ c={repo,token};try{localStorage.setItem('gh',JSON.stringify(c))}catch(e){}
+ return c;
+}
+const config=()=>{try{const c=JSON.parse(localStorage.getItem('gh'));if(c)return c}catch(e){}return settings()};
+async function gh(c,path,opt={},raw){
+ const r=await fetch(`https://api.github.com/repos/${c.repo}/contents/${path}`,{cache:'no-store',...opt,headers:{Authorization:'Bearer '+c.token,Accept:raw?'application/vnd.github.raw+json':'application/vnd.github+json'}});
+ if(r.status===404&&!opt.method&&!raw)return null;
+ if(!r.ok)throw Error('GitHub answered '+r.status);
+ return r;
+}
+const b64=blob=>new Promise((ok,no)=>{const f=new FileReader();f.onload=()=>ok(f.result.split(',')[1]);f.onerror=no;f.readAsDataURL(blob)});
+const listing=async(c,p)=>{const r=await gh(c,p);return r?r.json():[]};
+const put=async(c,path,blob,sha)=>gh(c,path,{method:'PUT',body:JSON.stringify({message:'Save album',content:await b64(blob),sha})});
+async function sync(text,job){
+ const c=config();if(!c)return;
+ const buttons=[$('#ghsave'),$('#ghload')];buttons.forEach(x=>x.disabled=true);
+ alertLine(text);
+ try{await job(c);alertLine('Done.')}
+ catch(e){alertLine('That did not work ('+e.message+'). Check the repository name, the token and your connection.')}
+ buttons.forEach(x=>x.disabled=false);
+}
+$('#ghset').onclick=settings;
+$('#ghsave').onclick=()=>sync('Saving…',async c=>{
+ const have=(await listing(c,'album/photos')).map(f=>f.name),all=Object.values(photos),list=[];
+ const state=JSON.parse(JSON.stringify(pages));
+ for(let n=0;n<all.length;n++){
+  const {url,blob,...p}=all[n];
+  alertLine(`Saving photo ${n+1} of ${all.length}…`);
+  if(!have.includes(p.id))await put(c,'album/photos/'+p.id,blob);
+  list.push({...p,type:blob.type});
+ }
+ const old=(await listing(c,'album')).find(f=>f.name==='album.json');
+ await put(c,'album/album.json',new Blob([JSON.stringify({pages:state,list})]),old?.sha);
+});
+$('#ghload').onclick=()=>{
+ if(!confirm('Replace the album in this browser with the one on GitHub?'))return;
+ sync('Loading…',async c=>{
+  const r=await gh(c,'album/album.json',{},true),data=await r.json(),next={},recs=[];
+  for(let n=0;n<data.list.length;n++){
+   const {type,...p}=data.list[n];
+   alertLine(`Loading photo ${n+1} of ${data.list.length}…`);
+   const blob=new Blob([await (await gh(c,'album/photos/'+p.id,{},true)).arrayBuffer()],{type});
+   recs.push({...p,blob});next[p.id]={...p,blob,url:URL.createObjectURL(blob)};
+  }
+  photos=next;pages=data.pages;sel=null;
+  if(db){await req(store('p','readwrite').clear());for(const x of recs)await req(store('p','readwrite').put(x))}
+  save();
+ });
+};
+navigator.storage?.persist?.();
+render();load();
+</script>
