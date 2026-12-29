@@ -155,6 +155,19 @@ function render(){
  }
  $('#hint').textContent=note||(sel?'Now tap a frame to put the photo there.':free.length?free.length+' photos not placed. Tap one, then tap a frame.':Object.keys(photos).length?'All photos are placed.':'Add photos to start.');
 }
+const draw=render;
+render=()=>{
+ draw();
+ const id=sel;
+ if(!id||!photos[id]||find(id))return;
+ $('#hint').append(' ',el('button',{textContent:'Delete photo',onclick:()=>{
+  if(!confirm('Delete '+photos[id].name+' from the album?'))return;
+  URL.revokeObjectURL(photos[id].url);delete photos[id];
+  pages.forEach(p=>p.s=p.s.map(x=>x===id?null:x));
+  if(db)try{store('p','readwrite').delete(id)}catch(e){warn()}
+  sel=null;note='';save();render();
+ }}));
+};
 $('#file').onchange=e=>{note='';add([...e.target.files]);e.target.value=''};
 $('#auto').onclick=auto;
 $('#names').onclick=e=>{names=!names;e.target.textContent=names?'Hide file names':'Show file names';render()};
